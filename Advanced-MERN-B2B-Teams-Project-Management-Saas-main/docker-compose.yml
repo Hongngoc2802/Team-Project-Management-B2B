@@ -1,0 +1,67 @@
+services:
+  mongo:
+    image: mongo:7
+    container_name: teamsync-mongo
+    restart: unless-stopped
+    # Run as a single-node replica set so Mongoose transactions
+    # (used by role.seeder.ts and demo.seeder.ts) actually work.
+    command: ["--replSet", "rs0", "--bind_ip_all"]
+    ports:
+      - "27017:27017"
+    volumes:
+      - mongo_data:/data/db
+    healthcheck:
+      # On first boot this initiates the replica set.
+      # On subsequent runs it reports healthy as soon as PRIMARY is back.
+      test: >-
+        mongosh --quiet --eval
+        "try { db.hello().isWritablePrimary || rs.status().ok }
+         catch (e) {
+           rs.initiate({_id:'rs0',members:[{_id:0,host:'mongo:27017'}]}).ok
+         }"
+      interval: 5s
+      timeout: 10s
+      retries: 30
+      start_period: 15s
+
+  backend:
+    build:
+      context: ./backend
+      target: dev
+    container_name: teamsync-backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      # Override MONGO_URI so the backend talks to the `mongo` service over
+      # the docker network. `replicaSet=rs0` enables sessions/transactions.
+      MONGO_URI: mongodb://mongo:27017/teamsync_db?replicaSet=rs0
+    depends_on:
+      mongo:
+        condition: service_healthy
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - backend_node_modules:/app/node_modules
+
+  client:
+    build:
+      context: ./client
+      target: dev
+    container_name: teamsync-client
+    restart: unless-stopped
+    env_file:
+      - ./client/.env
+    depends_on:
+      - backend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./client:/app
+      - client_node_modules:/app/node_modules
+
+volumes:
+  mongo_data:
+  backend_node_modules:
+  client_node_modules:
